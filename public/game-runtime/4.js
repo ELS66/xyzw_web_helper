@@ -22,7 +22,7 @@
     { name: "盐场开战列表不关闭", file: "6.js" },
     { name: "战斗实时数值", file: "7.js" },
     { name: "自动桃子", file: "8自适应版.js" },
-    { name: "模拟对战 v0.1.7", file: "battle-simulator.js" }
+    { name: "模拟对战 v0.1.9", file: "battle-simulator.js" }
   ];
   var pendingScripts = Object.create(null);
   var activeGroups = Object.create(null);

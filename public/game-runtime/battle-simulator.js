@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         战斗模拟
 // @namespace    clf-local
-// @version      0.1.5
+// @version      0.1.9
 // @description  咸将塔、怪异塔、灯神、深海灯神、十殿试炼、星级挑战等非PVP玩法的模拟、回放与多种子胜率比较
 // @description  0.1.4：JJ修复了星级挑战假三星率
 // @description  0.1.5：JJ删除746、767、788、1121、1176、1206、1620、5241、5898、5921、6211、6838、7706、7814、8858、8732、9599、10155行未用代码 删除了开始模拟调用两次同步阵容改为调用一次
 // @description  0.1.6：JJ增加了怪异塔可自主选择通行证天数
 // @description  0.1.7：JJ修复了武将无灼命毒免加不上的bug
+// @description  0.1.8：新增问鼎九州战前试炼模拟与种子回放 By ELS
+// @description  0.1.9：问鼎九州整队读取主线阵容与实战守军，增加原局复算对照 By ELS
 // @match        *://*/*
 // @match        file:///*
 // @author       故人&星驰&小羔羊 JJ根据自己理解加注释、修复部分bug及部分功能
@@ -22,7 +24,7 @@
     }
     // 一些初始化数据 start 注释byJJ
     const SCRIPT_NAME = '战斗模拟';// 脚本名称 注释byJJ
-    const SCRIPT_VERSION = '0.1.4';// 脚本版本 注释byJJ
+    const SCRIPT_VERSION = '0.1.9';// 脚本版本 注释byJJ
     // 控制台-等级 注释byJJ
     const CAPABILITY = {
         PREVIEW: '预模拟',
@@ -38,6 +40,7 @@
         legionBoss: '俱乐部Boss',
         nightmare: '十殿试炼',
         nightmareStar: '星级挑战',
+        jiuzhou: '问鼎九州',
         capture: '最近战斗',
     };
     // 本地缓存key 注释byJJ
@@ -107,6 +110,7 @@
             legionBoss: null,
             nightmare: null,
             nightmareStar: null,
+            jiuzhou: null,
         },
         candidates: [],// 候选阵容 注释byJJ
         diagnosticSamples: [],
@@ -1501,7 +1505,7 @@
             }
             return shouldClone ? Utils.deepClone(battleData) : battleData;
         },
-        getDefaultSimConfig(battleData) {
+        getDefaultSimConfig(battleData, modeKey) {
             const BattleDataOption = this.getBattleDataOption();
             const DecimalNumber = Utils.safeCall(() => this.require('decimal-number').DecimalNumber, null);
             const Configs = this.getConfigs();
@@ -1519,7 +1523,7 @@
             const timeScale = 100;
             const extend = Object.assign(
                 {noRender: true},
-                lordModule ? {
+                lordModule && modeKey !== 'jiuzhou' ? {
                     autoAttackInterval: lordModule.autoAttackInterval,
                     autoAttack: lordModule.autoAttack,
                 } : {},
@@ -1715,6 +1719,13 @@
 
     function resolveModeKeyFromBattleData(battleData, inputData) {
         const modeName = normalizeModeKey(Runtime.getBattleModeName(battleData && battleData.mode));
+        if ((modeName === 'rob' || (!modeName && Number(battleData && battleData.mode) === 42))
+            && inputData && battleData && battleData.rightTeam
+            && Number(battleData.rightTeam.roleId) === 0
+            && (inputData.topName === MODE_LABELS.jiuzhou || inputData.startTipTopName === MODE_LABELS.jiuzhou)
+            && getOptionValue(inputData.options, 'RobDoor', false)) {
+            return 'jiuzhou';
+        }
         if (MODE_LABELS[modeName]) {
             return modeName;
         }
@@ -2871,7 +2882,15 @@
             source,
             modeKey,
         });
-        if (modeKey && state.modeCaches[modeKey]) {
+        if (modeKey === 'jiuzhou') {
+            const capturedInput = state.latestCapture.input;
+            state.modeCaches.jiuzhou = {
+                modeKey,
+                inputData: capturedInput,
+                battleData: capturedInput.battleData,
+                capturedAt: state.latestCapture.capturedAt,
+            };
+        } else if (modeKey && state.modeCaches[modeKey]) {
             state.modeCaches[modeKey] = Object.assign({}, state.modeCaches[modeKey], {
                 inputData: Utils.deepClone(inputData),
                 capturedAt: Utils.now(),
@@ -4601,6 +4620,10 @@
     }
 
     function extractResultStats(draft, battleData, result) {
+        if (draft.mode === 'jiuzhou' && (!result || typeof result.isWin !== 'boolean'
+            || !extractSponsorTeamInfo(result).length || !extractAcceptTeamInfo(result).length)) {
+            throw new Error('问鼎九州模拟未返回完整结算，无法统计胜率');
+        }
         const sponsorTeam = extractSponsorTeamInfo(result);
         const acceptTeam = extractAcceptTeamInfo(result);
         const sponsorHp = sumTeamHp(sponsorTeam);
@@ -5228,7 +5251,11 @@
                 const battleData = Utils.deepClone(cache.battleData);
                 battleData.id = Date.now() + seed;
                 battleData.randomSeed = seed;
-                applyCandidateToBattleData(battleData, candidate);
+                if (mode === 'jiuzhou') {
+                    battleData.leftTeam = Utils.deepClone(candidate.mainlineLeftTeam);
+                } else {
+                    applyCandidateToBattleData(battleData, candidate);
+                }
                 resetBattleRuntimeState(battleData);
                 return battleData;
             },
@@ -6372,7 +6399,11 @@
                 const battleData = Utils.deepClone(replayBundle.authorityBattleData || {});
                 battleData.id = Date.now() + seed;
                 battleData.randomSeed = seed;
-                applyCandidateToBattleData(battleData, finalCandidate);
+                if (replayBundle.mode === 'jiuzhou') {
+                    battleData.leftTeam = Utils.deepClone(finalCandidate.mainlineLeftTeam);
+                } else {
+                    applyCandidateToBattleData(battleData, finalCandidate);
+                }
                 resetBattleRuntimeState(battleData);
                 return battleData;
             },
@@ -6452,12 +6483,10 @@
     }
 
     async function runSingleSeed(draft, candidate, seed, options = {}) {
-        const battleData = draft.buildBattleData(candidate, seed);
-        resetBattleRuntimeState(battleData);
-        finalizeBattleDataForSimulation(battleData);
+        const battleData = prepareDraftBattle(draft, candidate, seed);
         const warnings = collectBattleDataWarnings(battleData);
         try {
-            const simConfig = Runtime.getDefaultSimConfig(battleData);
+            const simConfig = Runtime.getDefaultSimConfig(battleData, draft.mode);
             const result = await Runtime.simulateBattle(battleData, simConfig.extend, simConfig.timeScale);
             const stats = extractResultStats(draft, battleData, result);
             const replayInput = options.includeReplay
@@ -6496,6 +6525,7 @@
      * @returns
      */
     async function evaluateCandidate(adapter, draft, candidate, seeds, progressLabel) {
+        if (draft.mode === 'jiuzhou') await verifyJiuzhouBattle(draft);
         const aggregate = initEmptyAggregate(seeds.length);
         const replayBundle = captureReplayBundleFromDraft(draft, candidate);
         for (let i = 0; i < seeds.length; i += 1) {
@@ -6507,6 +6537,15 @@
                 includeReplay: !aggregate.replayInput,
                 replaySource: 'evaluateCandidate',
             });
+            if (i === 0 && draft.mode === 'jiuzhou') {
+                recordDiagnosticSample('jiuzhouMainlineComparison', {
+                    modeKey: draft.mode, source: '主线整队模拟', context: draft.context,
+                    battleData: prepareDraftBattle(draft, candidate, seed), battleResult: single.result,
+                    extra: {seed, referenceSeed: draft.cache.battleData.randomSeed,
+                        referenceLeftTeam: draft.cache.battleData.leftTeam,
+                        displayRightPower: draft.cache.inputData.showRightPower},
+                });
+            }
             aggregate.finishedCount += 1;
             aggregate.roundSum += single.stats.roundCount;
             aggregate.aliveSum += single.stats.aliveCount;
@@ -6590,15 +6629,14 @@
                 throw new Error('未识别到当前可模拟的非PVP玩法');
             }
             const context = Utils.safeCall(() => adapter.getContext(), null);
-            const candidate = state.activeSwitchedCandidate || captureCurrentTeamSnapshot(context);
+            const candidate = getSimulationCandidate(adapter, context);
             await adapter.ensureAuthorityData();
             const draft = adapter.buildDraft(candidate);
             const seed = buildDebugSeed(draft, candidate);
             let battleData = null;
             try {
-                battleData = draft.buildBattleData(candidate, seed);
-                resetBattleRuntimeState(battleData);
-                finalizeBattleDataForSimulation(battleData);
+                if (draft.mode === 'jiuzhou') await verifyJiuzhouBattle(draft);
+                battleData = prepareDraftBattle(draft, candidate, seed);
                 const warnings = collectBattleDataWarnings(battleData);
                 recordDiagnosticSample('previewBattleData', {
                     modeKey: adapter.key,
@@ -6612,7 +6650,7 @@
                         warnings,
                     },
                 });
-                const simConfig = Runtime.getDefaultSimConfig(battleData);
+                const simConfig = Runtime.getDefaultSimConfig(battleData, draft.mode);
                 const result = await Runtime.simulateBattle(battleData, simConfig.extend, simConfig.timeScale);
                 const replayInput = safeBuildReplayInput(draft, result, battleData, candidate, {
                     modeKey: adapter.key,
@@ -7462,6 +7500,9 @@
             }
             return `Boss ${context.bossId != null ? context.bossId : '-'}，房间 ${context.roomId != null ? context.roomId : '-'}`;
         }
+        if (modeKey === 'jiuzhou') {
+            return `${context.opponent}（${context.source}）`;
+        }
         if (modeKey === 'capture') {
             return context.source || '最近捕获';
         }
@@ -7485,6 +7526,8 @@
                 return '十殿试炼支持直接选殿数；第 9 殿已拆成 9-1 和 9-2 两个形态，默认输入 9 会优先第一形态。';
             case 'nightmareStar':
                 return '星级挑战可以直接输入关卡序号，也可以用下拉选择；脚本会自动换算成对应 bossId。';
+            case 'jiuzhou':
+                return '我方取当前主线整队';
             case 'capture':
                 return '使用最近一次抓到的战斗数据，不需要填写目标。';
             default:
@@ -7625,6 +7668,450 @@
             }
         });
         return best;
+    }
+
+    // 诊断样本中的战前试炼守军。保留完整武将与队伍属性，我方阵容在每局开始时填入。
+    const jiuzhouTrialInput = Utils.fromSerializable({
+        "mapId": 170001,
+        "topName": "问鼎九州",
+        "stageNameStr": "",
+        "startTipTopName": "问鼎九州",
+        "startTipStage": "战斗开始",
+        "showRightPower": 17050000000,
+        "options": {"__type": "Map", "value": [["RobDoor", true]]},
+        "battleData": {
+            "mode": 42,
+            "version": 240526,
+            "maxRound": 0,
+            "options": {"__type": "Map", "value": []},
+            "rightTeam": {
+                "roleId": 0,
+                "power": 0,
+                "legionName": "",
+                "tapAttack": 0,
+                "lordAttackTime": [],
+                "lordAutoAttackTime": [],
+                "attributeBonus": {"__type": "Map", "value": []},
+                "team": {
+                    "__type": "Map",
+                    "value": [
+                        [
+                            0,
+                            {
+                                "id": 121,
+                                "type": 0,
+                                "index": 0,
+                                "level": 6000,
+                                "attack": 826620696,
+                                "defense": 202408637,
+                                "curHp": 9514126226,
+                                "hp": 9514126226,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 0,
+                                "skin": 12101,
+                                "skinName": "",
+                                "activeSkill": 1215,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": []},
+                                "skill": [1216, 1217, 1218, 112050, 1033009],
+                                "recordFlag": false,
+                                "redQuenchCnt": 0,
+                                "power": 0,
+                                "enchantGroupCnt": 0
+                            }
+                        ],
+                        [
+                            1,
+                            {
+                                "id": 111,
+                                "type": 0,
+                                "index": 1,
+                                "level": 6000,
+                                "attack": 417779027,
+                                "defense": 208522295,
+                                "curHp": 18554688902,
+                                "hp": 18554688902,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 0,
+                                "skin": 111,
+                                "skinName": "",
+                                "activeSkill": 1116,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": [[56, 1]]},
+                                "skill": [1117, 1118, 1119, 112650, 1033007],
+                                "recordFlag": false,
+                                "redQuenchCnt": 0,
+                                "power": 0,
+                                "enchantGroupCnt": 0
+                            }
+                        ],
+                        [
+                            2,
+                            {
+                                "id": 106,
+                                "type": 0,
+                                "index": 2,
+                                "level": 6000,
+                                "attack": 702060724,
+                                "defense": 210210006,
+                                "curHp": 12255231288,
+                                "hp": 12255231288,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 0,
+                                "skin": 106,
+                                "skinName": "",
+                                "activeSkill": 8000005,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": [[5, 1]]},
+                                "skill": [8000006, 8000007, 8000008, 112150, 1033007],
+                                "recordFlag": false,
+                                "redQuenchCnt": 0,
+                                "power": 0,
+                                "enchantGroupCnt": 0
+                            }
+                        ],
+                        [
+                            3,
+                            {
+                                "id": 119,
+                                "type": 0,
+                                "index": 3,
+                                "level": 6000,
+                                "attack": 630124847,
+                                "defense": 204896892,
+                                "curHp": 10432640036,
+                                "hp": 10432640036,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 0,
+                                "skin": 119,
+                                "skinName": "",
+                                "activeSkill": 1195,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": [[56, 1]]},
+                                "skill": [1196, 1197, 1198, 111550, 1033007],
+                                "recordFlag": false,
+                                "redQuenchCnt": 0,
+                                "power": 0,
+                                "enchantGroupCnt": 0
+                            }
+                        ],
+                        [
+                            4,
+                            {
+                                "id": 105,
+                                "type": 0,
+                                "index": 4,
+                                "level": 6000,
+                                "attack": 1034791923,
+                                "defense": 238276258,
+                                "curHp": 9431441191,
+                                "hp": 9431441191,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 0,
+                                "skin": 105,
+                                "skinName": "",
+                                "activeSkill": 3000005,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": []},
+                                "skill": [3000006, 3000007, 3000008, 111950, 1033009],
+                                "recordFlag": false,
+                                "redQuenchCnt": 0,
+                                "power": 0,
+                                "enchantGroupCnt": 0
+                            }
+                        ]
+                    ]
+                },
+                "teamInfo": {"__type": "Map", "value": []},
+                "options": {"__type": "Map", "value": []},
+                "name": "战前试炼",
+                "headImg": "heads/heroes/lusu2",
+                "weaponId": 9,
+                "weaponActiveLevelId": 1350,
+                "lordSkinId": 0,
+                "lordSkill": [],
+                "avatarFrame": {"id": 0, "expire": 0},
+                "customCard": {"id": 0, "expire": 0},
+                "levelWeaponSkillId": [],
+                "legacyColor": 0,
+                "petId": 703,
+                "petUId": "",
+                "petEvo": 1,
+                "petActiveSkillId": 70304,
+                "petPassiveSkillIds": [7030106, 7030402],
+                "fly": 0
+            },
+            "id": 1796354190243796,
+            "randomSeed": 1938,
+            "leftTeam": {
+                "roleId": 1,
+                "power": 13226199630,
+                "legionName": "",
+                "tapAttack": 77885,
+                "lordAttackTime": [],
+                "lordAutoAttackTime": [],
+                "attributeBonus": {"__type": "Map", "value": []},
+                "team": {
+                    "__type": "Map",
+                    "value": [
+                        [
+                            0,
+                            {
+                                "id": 110,
+                                "type": 0,
+                                "index": 0,
+                                "level": 6000,
+                                "attack": 713056306,
+                                "defense": 163608144,
+                                "curHp": 6623240632,
+                                "hp": 6623240632,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 19,
+                                "skin": 11005,
+                                "skinName": "",
+                                "activeSkill": 1105,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": []},
+                                "skill": [1106, 1107, 1108, 1033007, 12105],
+                                "recordFlag": false,
+                                "redQuenchCnt": 10,
+                                "power": 2228278984,
+                                "enchantGroupCnt": 0
+                            }
+                        ],
+                        [
+                            1,
+                            {
+                                "id": 106,
+                                "type": 0,
+                                "index": 1,
+                                "level": 6000,
+                                "attack": 637989632,
+                                "defense": 155305114,
+                                "curHp": 12772057952,
+                                "hp": 12772057952,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 19,
+                                "skin": 10603,
+                                "skinName": "",
+                                "activeSkill": 8000005,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": []},
+                                "skill": [8000006, 8000007, 8000008, 1033007, 112150],
+                                "recordFlag": true,
+                                "redQuenchCnt": 15,
+                                "power": 3438153604,
+                                "enchantGroupCnt": 0
+                            }
+                        ],
+                        [
+                            2,
+                            {
+                                "id": 121,
+                                "type": 0,
+                                "index": 2,
+                                "level": 6000,
+                                "attack": 574080032,
+                                "defense": 162505951,
+                                "curHp": 6109511716,
+                                "hp": 6109511716,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 19,
+                                "skin": 12106,
+                                "skinName": "",
+                                "activeSkill": 1215,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": []},
+                                "skill": [1216, 1217, 1218, 1033007, 11095],
+                                "recordFlag": false,
+                                "redQuenchCnt": 6,
+                                "power": 1980581975,
+                                "enchantGroupCnt": 0
+                            }
+                        ],
+                        [
+                            3,
+                            {
+                                "id": 104,
+                                "type": 0,
+                                "index": 3,
+                                "level": 6000,
+                                "attack": 941457237,
+                                "defense": 211258034,
+                                "curHp": 10269774124,
+                                "hp": 10269774124,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 19,
+                                "skin": 10408,
+                                "skinName": "",
+                                "activeSkill": 7005,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": [[56, 1]]},
+                                "skill": [7006, 7007, 7008, 1033011, 111850],
+                                "recordFlag": true,
+                                "redQuenchCnt": 16,
+                                "power": 3258665840,
+                                "enchantGroupCnt": 0
+                            }
+                        ],
+                        [
+                            4,
+                            {
+                                "id": 118,
+                                "type": 0,
+                                "index": 4,
+                                "level": 6000,
+                                "attack": 669654953,
+                                "defense": 154853111,
+                                "curHp": 7300837897,
+                                "hp": 7300837897,
+                                "curEnergy": -1,
+                                "speed": 0,
+                                "color": 3,
+                                "star": 30,
+                                "order": 19,
+                                "skin": 11808,
+                                "skinName": "",
+                                "activeSkill": 1185,
+                                "attribute": {"__type": "Map", "value": []},
+                                "enchantMap": {"__type": "Map", "value": [[51, 1]]},
+                                "skill": [1186, 1187, 1188, 1033015, 11085],
+                                "recordFlag": false,
+                                "redQuenchCnt": 14,
+                                "power": 2320519227,
+                                "enchantGroupCnt": 0
+                            }
+                        ]
+                    ]
+                },
+                "teamInfo": {"__type": "Map", "value": []},
+                "options": {"__type": "Map", "value": []},
+                "name": "实战样本",
+                "headImg": "",
+                "weaponId": 1,
+                "weaponActiveLevelId": 150,
+                "lordSkinId": 5104,
+                "lordSkill": [],
+                "avatarFrame": {"id": 0, "expire": 0},
+                "customCard": {"id": 0, "expire": 0},
+                "levelWeaponSkillId": [],
+                "legacyColor": 6,
+                "petId": 604,
+                "petUId": "",
+                "petEvo": 0,
+                "petActiveSkillId": 60404,
+                "petPassiveSkillIds": [6040105, 6040204],
+                "fly": 0
+            }
+        }
+    });
+
+    // 内置原局的账号标识已匿名。真实开战时优先用本次捕获的原始输入与结算。
+    const jiuzhouTrialOutcome = {isWin: false, roundCount: 5, leftAlive: 0, rightAlive: 5,
+        leftRemainHp: 0, rightRemainHp: 71021990621};
+
+    function captureJiuzhouMainlineTeam() {
+        const battle = Runtime.getLevelBattle();
+        const side = battle && battle.options && battle.options.battleData && battle.options.battleData.leftTeam;
+        const entries = normalizeTeamEntries(side && side.team);
+        if (!entries.length) {
+            throw new Error('问鼎九州未读到当前主线队伍。请先进入主线，等武将开始战斗后再模拟。');
+        }
+        const weapon = side.weaponId || 0;
+        return {
+            mainlineLeftTeam: Utils.deepClone(side),
+            signature: getTeamSignatureFromEntries(entries, weapon),
+            lordWeaponId: weapon,
+            battleTeam: entries.map(({pos, entry}) => ({pos, heroId: extractHeroId(entry)})),
+        };
+    }
+
+    function getSimulationCandidate(adapter, context) {
+        if (adapter.key === 'jiuzhou') return captureJiuzhouMainlineTeam();
+        return state.activeSwitchedCandidate || captureCurrentTeamSnapshot(context);
+    }
+
+    function prepareDraftBattle(draft, candidate, seed) {
+        const battleData = draft.buildBattleData(candidate, seed);
+        resetBattleRuntimeState(battleData);
+        // 问鼎双方来自完整的开战输入，直接保留两边各自的字段和容器。
+        if (draft.mode !== 'jiuzhou') finalizeBattleDataForSimulation(battleData);
+        return battleData;
+    }
+
+    function formatJiuzhouOutcome(outcome) {
+        if (!outcome) return '缺少结算';
+        return `${outcome.isWin ? '胜' : '负'}，${outcome.roundCount} 回合，存活 ${outcome.leftAlive} 比 ${outcome.rightAlive}，剩余血量 ${outcome.leftRemainHp} 比 ${outcome.rightRemainHp}`;
+    }
+
+    async function verifyJiuzhouBattle(draft) {
+        const input = draft.cache.inputData;
+        const original = input.battleData;
+        const seed = original.randomSeed;
+        const referenceResult = extractBattleResultFromInput(input) || original.result;
+        const expected = input === jiuzhouTrialInput ? jiuzhouTrialOutcome
+            : referenceResult && typeof referenceResult.isWin === 'boolean'
+                && extractSponsorTeamInfo(referenceResult).length && extractAcceptTeamInfo(referenceResult).length
+                ? buildBattleResultSummary(referenceResult) : null;
+        let actual = null;
+        let trial = null;
+        let result = null;
+        try {
+            if (!Number.isFinite(seed) || !expected) throw new Error('该场缺少原始种子或完整结算');
+            // 沿用本批相同的组装与运行路径，唯独保留原局我方与战斗 ID。
+            trial = prepareDraftBattle(draft, {mainlineLeftTeam: original.leftTeam}, seed);
+            trial.id = original.id;
+            trial.result.id = trial.id;
+            const config = Runtime.getDefaultSimConfig(trial, draft.mode);
+            result = await Runtime.simulateBattle(trial, config.extend, config.timeScale);
+            if (!result || typeof result.isWin !== 'boolean' || !extractSponsorTeamInfo(result).length
+                || !extractAcceptTeamInfo(result).length) throw new Error('本地引擎没有给出完整结算');
+            actual = buildBattleResultSummary(result);
+            const fields = ['isWin', 'roundCount', 'leftAlive', 'rightAlive', 'leftRemainHp', 'rightRemainHp'];
+            if (fields.some(key => expected[key] !== actual[key])) throw new Error('同种子结算不同');
+        } catch (error) {
+            const message = `原局核对失败（种子 ${seed}）
+实战：${formatJiuzhouOutcome(expected)}
+复算：${formatJiuzhouOutcome(actual)}
+${error.message}。本批未统计，请点击“导出核对日志”。`;
+            state.lastReport = null;
+            state.lastReports = [];
+            state.lastSingleRun = null;
+            state.lastDebugError = {label: '问鼎九州', seed, errorMessage: message};
+            recordDiagnosticSample('jiuzhouReferenceMismatch', {
+                modeKey: 'jiuzhou', source: '原局复算', context: draft.context,
+                battleData: original, battleResult: result,
+                extra: {seed, expected, actual, error: error.message},
+            });
+            throw new Error(message);
+        }
     }
 
     const Adapters = {
@@ -8285,6 +8772,34 @@
                 ));
             },
         },
+        jiuzhou: {
+            key: 'jiuzhou',
+            label: MODE_LABELS.jiuzhou,
+            getContext() {
+                const cache = state.modeCaches.jiuzhou;
+                const battleData = cache ? cache.battleData : jiuzhouTrialInput.battleData;
+                return {
+                    opponent: battleData.rightTeam.name || '试炼守军',
+                    source: cache ? '最近实战' : '内置样本',
+                };
+            },
+            getScore() {
+                return state.latestCapture && state.latestCapture.modeKey === this.key ? 300 : 0;
+            },
+            capabilities() {
+                return state.modeCaches.jiuzhou ? CAPABILITY.HYBRID : CAPABILITY.PREVIEW;
+            },
+            async ensureAuthorityData() {
+                // 该目标随脚本提供，进入模拟时无需请求服务器开战。
+            },
+            buildDraft() {
+                const inputData = state.modeCaches.jiuzhou?.inputData || jiuzhouTrialInput;
+                const battleData = Utils.deepClone(inputData.battleData);
+                // 实战输入可能已经带有结算，交给模拟器为本局重新建立结果。
+                battleData.result = {};
+                return createAuthorityDraft(this.key, this.getContext(), this.capabilities(), {battleData, inputData});
+            },
+        },
         // 捕获 注释byJJ
         capture: {
             key: 'capture',
@@ -8360,6 +8875,7 @@
         Adapters.legionBoss,
         Adapters.nightmareStar,
         Adapters.nightmare,
+        Adapters.jiuzhou,
         Adapters.capture,
     ];
 
@@ -8376,6 +8892,9 @@
 
     function getActiveAdapter() {
         const manualKey = getManualAdapterKey();
+        if (manualKey === 'capture' && state.latestCapture && state.latestCapture.modeKey === 'jiuzhou') {
+            return Adapters.jiuzhou;
+        }
         if (manualKey) {
             return Adapters[manualKey] || null;
         }
@@ -8481,7 +9000,7 @@
             // 获取玩法上下文 注释byJJ
             const context = Utils.safeCall(() => adapter.getContext(), null);
             // 获取当前阵容快照 注释byJJ
-            const candidate = state.activeSwitchedCandidate || captureCurrentTeamSnapshot(context);
+            const candidate = getSimulationCandidate(adapter, context);
             // 如果是怪异塔 增加血攻毒免灼免 注释byJJ
             if (adapter.key == 'evoTower') {
                 let arr = candidate.teamEntries
@@ -8658,7 +9177,7 @@
         if (state.diagnosticSamples.length) {
             lines.push(`最近诊断: ${buildDiagnosticHeadline(state.diagnosticSamples[0])}`);
         }
-        ['tower', 'genie', 'evoTower', 'legionBoss', 'nightmareStar', 'nightmare'].forEach((key) => {
+        ['tower', 'genie', 'evoTower', 'legionBoss', 'nightmareStar', 'nightmare', 'jiuzhou'].forEach((key) => {
             const cache = state.modeCaches[key];
             lines.push(`${MODE_LABELS[key]}: ${cache ? `有缓存 / ${Utils.formatTime(cache.capturedAt)}` : '无缓存'}`);
         });
@@ -9397,8 +9916,10 @@
                                 <option value="legionBoss">俱乐部首领</option>
                                 <option value="nightmare">十殿试炼</option>
                                 <option value="nightmareStar">星级挑战</option>
+                                <option value="jiuzhou">问鼎九州</option>
                                 <option value="capture">最近捕获记录</option>
                             </select>
+                            <button class="xc-btn xc-btn-sm" type="button" data-ref="jiuzhouExport" data-action="exportDiag" style="display:none;">导出核对日志</button>
                             <select data-ref="quickTargetSelect" class="xc-select" style="display:none;"></select>
                         </div>
                         <div class="xc-row target-wrap" data-ref="splitTargetWrap" style="display:none;">
@@ -9886,6 +10407,7 @@
         && state.panelPrefs.targetValue
             ? deriveSplitTargetParts(modeChoice, state.panelPrefs.targetValue || '')
             : {major: '', minor: ''};
+        refs.jiuzhouExport.style.display = adapter && adapter.key === 'jiuzhou' ? 'inline-block' : 'none';
         refs.modeSelect.value = modeChoice;
         refs.targetInput.value = quickTargetOptions.length
             ? getQuickTargetInputValue(modeChoice, state.panelPrefs.targetValue || '')
